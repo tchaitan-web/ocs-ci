@@ -792,19 +792,52 @@ chpasswd:
         elif self.volume_interface == constants.VM_VOLUME_DV:
             # Deletes only when DV obj exists
             if self.dv_obj:
-                dv_pvc_name = self.dv_obj.get().get("status").get("claimName")
+                dv_pvc_name = (
+                    self.dv_obj.get().get("status", {}).get("claimName")
+                    or self.dv_obj.name
+                )
                 data = dict()
                 data["api_version"] = "v1"
                 data["kind"] = "PersistentVolumeClaim"
                 data["metadata"] = {"name": dv_pvc_name, "namespace": self.namespace}
                 dv_pvc = PVC(**data)
-                self.dv_pv = dv_pvc.backed_pv_obj
+                try:
+                    self.dv_pv = dv_pvc.backed_pv_obj
+                except Exception:
+                    self.dv_pv = None
                 self.dv_obj.delete()
                 self.dv_obj.ocp.wait_for_delete(
                     resource_name=self.dv_obj.name, timeout=300
                 )
+                if dv_pvc.ocp.is_exist(resource_name=dv_pvc_name):
+                    dv_pvc.delete()
+                    dv_pvc.ocp.wait_for_delete(resource_name=dv_pvc_name, timeout=300)
                 # Clean up backing PV (handles Retain policy Released PVs)
-                self._cleanup_backing_pv(self.dv_pv)
+                if self.dv_pv:
+                    self._cleanup_backing_pv(self.dv_pv)
+        elif self.volume_interface == constants.VM_VOLUME_DVT:
+            dvt_name = getattr(self, "dvt_name", None) or getattr(
+                self, "pvc_name", None
+            )
+            if dvt_name:
+                data = dict()
+                data["api_version"] = "v1"
+                data["kind"] = "PersistentVolumeClaim"
+                data["metadata"] = {"name": dvt_name, "namespace": self.namespace}
+                dv_pvc = PVC(**data)
+                try:
+                    self.dv_pv = dv_pvc.backed_pv_obj
+                except Exception:
+                    self.dv_pv = None
+                dv_ocp = ocp.OCP(kind="DataVolume", namespace=self.namespace)
+                if dv_ocp.is_exist(resource_name=dvt_name):
+                    dv_ocp.delete(resource_name=dvt_name)
+                    dv_ocp.wait_for_delete(resource_name=dvt_name, timeout=300)
+                if dv_pvc.ocp.is_exist(resource_name=dvt_name):
+                    dv_pvc.delete()
+                    dv_pvc.ocp.wait_for_delete(resource_name=dvt_name, timeout=300)
+                if self.dv_pv:
+                    self._cleanup_backing_pv(self.dv_pv)
         if self.ns_obj:
             self.ns_obj.delete_project(project_name=self.namespace)
 
@@ -981,18 +1014,49 @@ class VMCloner(VirtualMachine):
             )
             self._cleanup_backing_pv(pv_obj)
         elif self.volume_interface == constants.VM_VOLUME_DV:
-            dv_pvc_name = self.dv_obj.get().get("status").get("claimName")
+            dv_pvc_name = (
+                self.dv_obj.get().get("status", {}).get("claimName") or self.dv_obj.name
+            )
             data = dict()
             data["api_version"] = "v1"
             data["kind"] = "PersistentVolumeClaim"
             data["metadata"] = {"name": dv_pvc_name, "namespace": self.namespace}
             dv_pvc = PVC(**data)
-            dv_pv = dv_pvc.backed_pv_obj
+            try:
+                dv_pv = dv_pvc.backed_pv_obj
+            except Exception:
+                dv_pv = None
             self.dv_obj.delete()
             self.dv_obj.ocp.wait_for_delete(resource_name=self.dv_obj.name, timeout=180)
-            self._cleanup_backing_pv(dv_pv)
+            if dv_pvc.ocp.is_exist(resource_name=dv_pvc_name):
+                dv_pvc.delete()
+                dv_pvc.ocp.wait_for_delete(resource_name=dv_pvc_name, timeout=180)
+            if dv_pv:
+                self._cleanup_backing_pv(dv_pv)
         elif self.volume_interface == constants.VM_VOLUME_DVT:
             self.dv_rb_data_obj.delete()
             self.dv_cr_data_obj.delete()
+            dvt_name = getattr(self, "dvt_name", None) or getattr(
+                self, "pvc_name", None
+            )
+            if dvt_name:
+                data = dict()
+                data["api_version"] = "v1"
+                data["kind"] = "PersistentVolumeClaim"
+                data["metadata"] = {"name": dvt_name, "namespace": self.namespace}
+                dv_pvc = PVC(**data)
+                try:
+                    dv_pv = dv_pvc.backed_pv_obj
+                except Exception:
+                    dv_pv = None
+                dv_ocp = ocp.OCP(kind="DataVolume", namespace=self.namespace)
+                if dv_ocp.is_exist(resource_name=dvt_name):
+                    dv_ocp.delete(resource_name=dvt_name)
+                    dv_ocp.wait_for_delete(resource_name=dvt_name, timeout=300)
+                if dv_pvc.ocp.is_exist(resource_name=dvt_name):
+                    dv_pvc.delete()
+                    dv_pvc.ocp.wait_for_delete(resource_name=dvt_name, timeout=300)
+                if dv_pv:
+                    self._cleanup_backing_pv(dv_pv)
         if self.ns_obj:
             self.ns_obj.delete_project(project_name=self.namespace)
