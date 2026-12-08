@@ -9044,6 +9044,13 @@ def cnv_workload_factory(request):
         """
         vm_name = create_unique_resource_name("test", "vm")
         cnv_wl = VirtualMachine(vm_name=vm_name, namespace=namespace)
+        # Register for teardown *before* creating. create_vm_workload provisions
+        # the DV/PVC/secret and only then waits for the VM to be Running and SSH
+        # reachable. If any of those steps raises, an append placed after the
+        # call never runs, the already provisioned PVCs are left with no owner,
+        # and their RBD images keep the test CephBlockPool non-empty, so pool
+        # deletion fails with PoolNotEmpty.
+        cnv_workloads.append(cnv_wl)
         cnv_wl.create_vm_workload(
             volume_interface=volume_interface,
             access_mode=access_mode,
@@ -9052,7 +9059,6 @@ def cnv_workload_factory(request):
             source_url=source_url,
             existing_pvc_obj=existing_pvc_obj,
         )
-        cnv_workloads.append(cnv_wl)
         return cnv_wl
 
     def teardown():
@@ -9061,8 +9067,19 @@ def cnv_workload_factory(request):
 
         """
         # Iterating from end so that restored VMs are deleted before source
+        errors = []
         for cnv_wl in cnv_workloads[::-1]:
-            cnv_wl.delete()
+            try:
+                cnv_wl.delete()
+            except Exception as ex:
+                # Keep going, otherwise one undeletable VM leaves every
+                # remaining VM (and its PVC) behind and blocks pool teardown.
+                log.error(f"Failed to delete CNV workload '{cnv_wl.name}': {ex}")
+                errors.append(f"{cnv_wl.name}: {ex}")
+        if errors:
+            raise ResourceNotDeleted(
+                f"Failed to delete {len(errors)} CNV workload(s): {errors}"
+            )
 
     request.addfinalizer(teardown)
     return factory

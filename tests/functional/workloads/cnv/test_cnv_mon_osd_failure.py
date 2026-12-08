@@ -38,6 +38,13 @@ def setup_cnv_workload(
     ) = multi_cnv_workload_class(namespace=proj_obj.namespace)
     all_vms = vm_objs_def + vm_objs_aggr
     logger.info(f"Created {len(all_vms)} VMs for mon/OSD failure testing")
+    # multi_cnv_workload swallows per-VM creation failures, so an empty list
+    # means every VM failed. Fail the setup instead of letting the tests pass
+    # vacuously by iterating over no VMs.
+    assert all_vms, (
+        "No CNV VMs were created - every VM failed to reach a usable state. "
+        "Check the VM creation errors earlier in the log."
+    )
     source_csums = {
         vm_obj.name: run_dd_io(vm_obj, file_path=file_paths[0], verify=True)
         for vm_obj in all_vms
