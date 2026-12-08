@@ -11144,6 +11144,13 @@ def setup_cnv(request):
         if not cnv_obj.post_install_verification():
             installed = True
             cnv_obj.deploy_cnv()
+        else:
+            # CNV is already deployed on the cluster, so deploy_cnv() - whose
+            # last step downloads virtctl into bin_dir - is skipped. Fetch the
+            # binary anyway, otherwise every virtctl call (ssh, scp, start,
+            # stop, ...) fails with FileNotFoundError. The download itself is
+            # a no-op when the binary is already present.
+            cnv_obj.download_and_extract_virtctl_binary()
 
     finally:
 
