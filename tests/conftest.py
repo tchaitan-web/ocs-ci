@@ -1353,7 +1353,7 @@ def ceph_pool_factory_fixture(
                     raise
 
             try:
-                instance.ocp.wait_for_delete(instance.name)
+                instance.ocp.wait_for_delete(instance.name, timeout=300)
             except CommandFailed as wait_ex:
                 if "NotFound" in str(wait_ex) or skip_resource_not_found_error:
                     log.info(f"Resource {instance.name} already deleted or not found")

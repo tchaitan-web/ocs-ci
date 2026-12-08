@@ -147,13 +147,15 @@ class TestMonAndOSDFailures:
             logger.info("Waiting 600 seconds to simulate OSD being down")
             time.sleep(600)
 
-        logger.test_step("Restore OSD and verify pod recovery")
+        logger.test_step("Restore OSD and verify Ceph health")
         logger.info(f"Scaling OSD deployment '{osd_dep}' back to 1 replica")
         modify_deployment_replica_count(osd_dep, 1)
 
         wait_for_pods_by_label_count(
             label=constants.OSD_APP_LABEL, expected_count=3, timeout=300
         )
+        logger.info("Running Ceph health check")
+        utils.ceph_health_check(tries=40, delay=30)
 
         logger.test_step("Verify data integrity and run I/O on all VMs")
         all_vms, source_csums, file_paths = setup_cnv_workload
