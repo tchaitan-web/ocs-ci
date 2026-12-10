@@ -11955,47 +11955,68 @@ def vm_clone_fixture(request):
         cloned_vm = virtual_machine.VirtualMachine(
             vm_name=target_name, namespace=vm.namespace
         )
-        cloned_vm.start(wait=True)
+        # Register for teardown before starting. The clone above already
+        # created the target VM and its volume, so an append placed after
+        # start() leaks both if the VM never reaches Running.
         cloned_vms.append(cloned_vm)
+        cloned_vm.start(wait=True)
         return cloned_vm
 
     def teardown():
         """
         Cleans up cloned VM workloads.
         """
-        for cloned_vm in cloned_vms:
-            volumes = (
-                cloned_vm.get()
-                .get("spec", {})
-                .get("template", {})
-                .get("spec", {})
-                .get("volumes", [])
-            )
-            if not volumes:
-                raise ValueError(f"No volumes found in cloned VM {cloned_vm.name}")
-            volume = volumes[0]
-            if "dataVolume" in volume:
-                cloned_vm.pvc_name = volume["dataVolume"]["name"]
-            elif "persistentVolumeClaim" in volume:
-                cloned_vm.pvc_name = volume["persistentVolumeClaim"]["claimName"]
-            else:
-                raise ValueError(
-                    f"Neither dataVolume nor persistentVolumeClaim found in cloned VM {cloned_vm.name}"
-                )
-            log.info(f"Deleting VM {cloned_vm.name}")
+        errors = []
+        for cloned_vm in cloned_vms[::-1]:
             try:
-                cloned_vm.delete()
-                log.info(f"Cloned VM {cloned_vm.name} deleted")
-            except CommandFailed as e:
-                if "NotFound" in str(e):
-                    log.warning(f"Cloned VM {cloned_vm.name} was already deleted.")
+                if not cloned_vm.vm_ocp_obj.is_exist(resource_name=cloned_vm.name):
+                    log.warning(
+                        f"Cloned VM {cloned_vm.name} does not exist, "
+                        "nothing to clean up."
+                    )
+                    continue
+                volumes = (
+                    cloned_vm.get()
+                    .get("spec", {})
+                    .get("template", {})
+                    .get("spec", {})
+                    .get("volumes", [])
+                )
+                if not volumes:
+                    raise ValueError(f"No volumes found in cloned VM {cloned_vm.name}")
+                volume = volumes[0]
+                if "dataVolume" in volume:
+                    cloned_vm.pvc_name = volume["dataVolume"]["name"]
+                elif "persistentVolumeClaim" in volume:
+                    cloned_vm.pvc_name = volume["persistentVolumeClaim"]["claimName"]
                 else:
-                    raise
+                    raise ValueError(
+                        f"Neither dataVolume nor persistentVolumeClaim found in cloned VM {cloned_vm.name}"
+                    )
+                log.info(f"Deleting VM {cloned_vm.name}")
+                try:
+                    cloned_vm.delete()
+                    log.info(f"Cloned VM {cloned_vm.name} deleted")
+                except CommandFailed as e:
+                    if "NotFound" in str(e):
+                        log.warning(f"Cloned VM {cloned_vm.name} was already deleted.")
+                    else:
+                        raise
 
-            run_oc_command(
-                cmd=f"delete pvc {cloned_vm.pvc_name}", namespace=cloned_vm.namespace
+                run_oc_command(
+                    cmd=f"delete pvc {cloned_vm.pvc_name}",
+                    namespace=cloned_vm.namespace,
+                )
+                log.info(f"Cloned VM PVC {cloned_vm.pvc_name} deleted")
+            except Exception as ex:
+                # Keep going, otherwise one bad clone strands every remaining
+                # clone and its PVC, which then blocks pool teardown.
+                log.error(f"Failed to clean up cloned VM '{cloned_vm.name}': {ex}")
+                errors.append(f"{cloned_vm.name}: {ex}")
+        if errors:
+            raise ResourceNotDeleted(
+                f"Failed to clean up {len(errors)} cloned VM(s): {errors}"
             )
-            log.info(f"Cloned VM PVC {cloned_vm.pvc_name} deleted")
 
     request.addfinalizer(teardown)
     return factory
