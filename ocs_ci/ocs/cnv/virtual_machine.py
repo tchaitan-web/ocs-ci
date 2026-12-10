@@ -746,6 +746,15 @@ chpasswd:
         Args:
             pv_obj (PV): PersistentVolume object associated with the VM.
         """
+        if not pv_obj or not pv_obj.name:
+            # The PVC/DV never bound, so spec.volumeName is empty and there is
+            # no backing PV. Reloading a nameless PV would issue a bare
+            # "oc get PersistentVolume" that the server rejects.
+            logger.info(
+                "No backing PV for this volume (it never bound). "
+                "Skipping PV cleanup."
+            )
+            return
         try:
             pv_obj.reload()
         except CommandFailed as ex:
@@ -763,12 +772,23 @@ chpasswd:
         """
         Delete the VirtualMachine
         """
-        if self.ready():
+        # create_vm_workload can fail while waiting for the DV/PVC to bind,
+        # before the VirtualMachine itself is applied. The PVC/DV/secret it
+        # already provisioned still have to be cleaned up, so only the VM
+        # specific steps are skipped when the VM was never created.
+        vm_exists = self.vm_ocp_obj.is_exist(resource_name=self._vm_name)
+        if vm_exists and self.ready():
             self.stop()
         if self.secret_obj:
             self.secret_obj.delete()
-        self.vm_ocp_obj.delete(resource_name=self._vm_name)
-        self.vm_ocp_obj.wait_for_delete(resource_name=self._vm_name, timeout=180)
+        if vm_exists:
+            self.vm_ocp_obj.delete(resource_name=self._vm_name)
+            self.vm_ocp_obj.wait_for_delete(resource_name=self._vm_name, timeout=180)
+        else:
+            logger.info(
+                f"VM {self._vm_name} does not exist on the cluster, "
+                "skipping VM deletion"
+            )
         if self.volume_interface == constants.VM_VOLUME_PVC:
             # Deletes only when PVC & VIS obj exists
             if self.pvc_obj:
@@ -792,13 +812,20 @@ chpasswd:
         elif self.volume_interface == constants.VM_VOLUME_DV:
             # Deletes only when DV obj exists
             if self.dv_obj:
-                dv_pvc_name = self.dv_obj.get().get("status").get("claimName")
-                data = dict()
-                data["api_version"] = "v1"
-                data["kind"] = "PersistentVolumeClaim"
-                data["metadata"] = {"name": dv_pvc_name, "namespace": self.namespace}
-                dv_pvc = PVC(**data)
-                self.dv_pv = dv_pvc.backed_pv_obj
+                dv_pvc_name = self.dv_obj.get().get("status", {}).get("claimName")
+                if dv_pvc_name:
+                    data = dict()
+                    data["api_version"] = "v1"
+                    data["kind"] = "PersistentVolumeClaim"
+                    data["metadata"] = {
+                        "name": dv_pvc_name,
+                        "namespace": self.namespace,
+                    }
+                    dv_pvc = PVC(**data)
+                    self.dv_pv = dv_pvc.backed_pv_obj
+                else:
+                    # DV never got as far as creating its PVC
+                    self.dv_pv = None
                 self.dv_obj.delete()
                 self.dv_obj.ocp.wait_for_delete(
                     resource_name=self.dv_obj.name, timeout=300
